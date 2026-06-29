@@ -28,3 +28,29 @@ Results for each file are printed immediately after processing, showing the dete
 7. Print summary
 
 After all files are processed, a summary shows the total count of files where the signature was found, not found, or errored.
+
+# Prerequisite
+Python version
+
+Python 3.8 or higher is required.
+Anthropic API key
+
+You need a valid Anthropic API key. Set it as an environment variable before running the script:
+bashexport ANTHROPIC_API_KEY="sk-..."
+Dependencies
+
+Install the required Python package:
+bashpip install anthropic
+Supported file formats
+
+Evidence documents and the reference signature must be in one of the following formats: .jpg, .jpeg, .png
+File structure
+
+The following directory structure is expected before running the script:
+project/
+├── signature_checker.py
+├── signature_sarmiento.png   ← reference signature
+└── evidence/
+    ├── branch_01.jpg
+    ├── branch_02.png
+    └── ...
