@@ -1,0 +1,185 @@
+import anthropic
+import base64
+import os
+from pathlib import Path
+
+
+def encode_image(image_path: str) -> tuple[str, str]:
+    """이미지 파일을 base64로 인코딩하고 media_type 반환"""
+    path = Path(image_path)
+    ext = path.suffix.lower()
+    
+    media_type_map = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+    }
+    media_type = media_type_map.get(ext, "image/jpeg")
+    
+    with open(image_path, "rb") as f:
+        encoded = base64.standard_b64encode(f.read()).decode("utf-8")
+    
+    return encoded, media_type
+
+
+def check_signature_in_evidence(
+    client: anthropic.Anthropic,
+    signature_path: str,
+    evidence_path: str,
+) -> dict:
+    """
+    단일 증빙 파일에서 기준 서명과 동일/유사한 서명이 있는지 확인
+    
+    Returns:
+        {
+            "file": str,           # 증빙 파일명
+            "found": bool,         # 서명 발견 여부
+            "confidence": str,     # "high" / "medium" / "low"
+            "location": str,       # 서명 위치 설명 (발견된 경우)
+            "reasoning": str,      # 판단 근거
+        }
+    """
+    sig_data, sig_type = encode_image(signature_path)
+    ev_data, ev_type = encode_image(evidence_path)
+    
+    prompt = """You are an internal controls auditor reviewing documents for signature verification.
+
+You are given:
+1. A REFERENCE SIGNATURE image (first image)
+2. An EVIDENCE DOCUMENT image (second image)
+
+Your task:
+- Determine whether the evidence document contains a signature that matches or closely resembles the reference signature.
+- Signatures may vary slightly (size, ink pressure, angle) but should belong to the same person.
+
+Respond ONLY in the following JSON format, with no additional text:
+{
+  "found": true or false,
+  "confidence": "high" or "medium" or "low",
+  "location": "description of where the signature appears in the document, or 'N/A' if not found",
+  "reasoning": "brief explanation of your judgment"
+}"""
+
+    message = client.messages.create(
+        model="claude-opus-4-6",
+        max_tokens=512,
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "Reference signature:",
+                    },
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": sig_type,
+                            "data": sig_data,
+                        },
+                    },
+                    {
+                        "type": "text",
+                        "text": "Evidence document:",
+                    },
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": ev_type,
+                            "data": ev_data,
+                        },
+                    },
+                    {
+                        "type": "text",
+                        "text": prompt,
+                    },
+                ],
+            }
+        ],
+    )
+    
+    import json
+    raw = message.content[0].text.strip()
+    
+    # JSON 펜스 제거 (모델이 ```json ... ``` 으로 감쌀 경우 대비)
+    if raw.startswith("```"):
+        raw = raw.split("```")[1]
+        if raw.startswith("json"):
+            raw = raw[4:]
+    raw = raw.strip()
+    
+    result = json.loads(raw)
+    result["file"] = Path(evidence_path).name
+    return result
+
+
+def scan_evidence_batch(
+    signature_path: str,
+    evidence_paths: list[str],
+) -> None:
+    """
+    여러 증빙 파일을 일괄 스캔하고 결과를 콘솔에 출력
+    
+    Args:
+        signature_path: 기준 서명 이미지 경로
+        evidence_paths: 증빙 파일 경로 리스트
+    """
+    client = anthropic.Anthropic()  # ANTHROPIC_API_KEY 환경변수에서 자동 로드
+    
+    print("=" * 60)
+    print("SIGNATURE VERIFICATION REPORT")
+    print(f"Reference Signature : {Path(signature_path).name}")
+    print(f"Evidence Files      : {len(evidence_paths)} file(s)")
+    print("=" * 60)
+    
+    found_count = 0
+    not_found_count = 0
+    error_count = 0
+    
+    for i, evidence_path in enumerate(evidence_paths, start=1):
+        print(f"\n[{i}/{len(evidence_paths)}] {Path(evidence_path).name}")
+        
+        try:
+            result = check_signature_in_evidence(client, signature_path, evidence_path)
+            
+            status = "✅ FOUND" if result["found"] else "❌ NOT FOUND"
+            print(f"  Status     : {status}")
+            print(f"  Confidence : {result['confidence'].upper()}")
+            
+            if result["found"]:
+                print(f"  Location   : {result['location']}")
+                found_count += 1
+            else:
+                not_found_count += 1
+            
+            print(f"  Reasoning  : {result['reasoning']}")
+        
+        except Exception as e:
+            print(f"  ⚠️  ERROR: {e}")
+            error_count += 1
+    
+    # 요약
+    print("\n" + "=" * 60)
+    print("SUMMARY")
+    print(f"  Signature Found    : {found_count} file(s)")
+    print(f"  Signature Missing  : {not_found_count} file(s)")
+    if error_count:
+        print(f"  Errors             : {error_count} file(s)")
+    print("=" * 60)
+
+
+# ── 실행 예시 ──────────────────────────────────────────────
+if __name__ == "__main__":
+    # 기준 서명 파일
+    SIGNATURE = "signature_sarmiento.png"
+    
+    # 증빙 파일 목록 (수동 지정 or glob으로 자동 수집)
+    EVIDENCE_DIR = "./evidence"
+    evidence_files = sorted(
+        str(p) for p in Path(EVIDENCE_DIR).glob("*")
+        if p.suffix.lower() in {".jpg", ".jpeg", ".png"}
+    )
+    
+    scan_evidence_batch(SIGNATURE, evidence_files)
