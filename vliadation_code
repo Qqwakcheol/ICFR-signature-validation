@@ -4,8 +4,8 @@ import os
 from pathlib import Path
 
 
-def encode_image(image_path: str) -> tuple[str, str]:
-    """이미지 파일을 base64로 인코딩하고 media_type 반환"""
+def encode_image(image_path: str) -> tuple[str, str]: # input has to be string, the output will be a pair of strings
+    """Encode the image file to base 64 and convert media_type"""
     path = Path(image_path)
     ext = path.suffix.lower()
     
@@ -14,32 +14,35 @@ def encode_image(image_path: str) -> tuple[str, str]:
         ".jpeg": "image/jpeg",
         ".png": "image/png",
     }
-    media_type = media_type_map.get(ext, "image/jpeg")
+    media_type = media_type_map.get(ext, "image/jpeg") # get the value for the current image, in case of exception return "image'jpeg"
     
-    with open(image_path, "rb") as f:
-        encoded = base64.standard_b64encode(f.read()).decode("utf-8")
+    with open(image_path, "rb") as f: # open the image in binary format (rb:read binary)
+        encoded = base64.standard_b64encode(f.read()).decode("utf-8") 
+# f.read = original data made out of 0 and 1
+# then encode the data to base64 format (safer for transfer etc)
+# then decode to utf-8 format strings, before this step it's not string nor any form that python can process
     
     return encoded, media_type
 
 
 def check_signature_in_evidence(
-    client: anthropic.Anthropic,
+    client: anthropic.Anthropic, # Server identified
     signature_path: str,
     evidence_path: str,
-) -> dict:
+) -> dict: # output will be dictionary
     """
-    단일 증빙 파일에서 기준 서명과 동일/유사한 서명이 있는지 확인
+    Confirming if the single evidence file contains the signature that's identical/analogous to the Standard file
     
     Returns:
         {
-            "file": str,           # 증빙 파일명
-            "found": bool,         # 서명 발견 여부
+            "file": str,           # file name
+            "found": bool,         # Whether the signature has been found
             "confidence": str,     # "high" / "medium" / "low"
-            "location": str,       # 서명 위치 설명 (발견된 경우)
-            "reasoning": str,      # 판단 근거
+            "location": str,       # Location of the signature "if found"
+            "reasoning": str,      
         }
     """
-    sig_data, sig_type = encode_image(signature_path)
+    sig_data, sig_type = encode_image(signature_path) # as seen above encode_image creates 2 outputs (encoded & media type)
     ev_data, ev_type = encode_image(evidence_path)
     
     prompt = """You are an internal controls auditor reviewing documents for signature verification.
@@ -67,9 +70,9 @@ Respond ONLY in the following JSON format, with no additional text:
             {
                 "role": "user",
                 "content": [
-                    {
+                    { # information about the signature
                         "type": "text",
-                        "text": "Reference signature:",
+                        "text": "Reference signature:", # hinting at what the input will be
                     },
                     {
                         "type": "image",
@@ -79,7 +82,7 @@ Respond ONLY in the following JSON format, with no additional text:
                             "data": sig_data,
                         },
                     },
-                    {
+                    { # information about the evidence
                         "type": "text",
                         "text": "Evidence document:",
                     },
@@ -91,7 +94,7 @@ Respond ONLY in the following JSON format, with no additional text:
                             "data": ev_data,
                         },
                     },
-                    {
+                    { # prompt input
                         "type": "text",
                         "text": prompt,
                     },
@@ -99,18 +102,18 @@ Respond ONLY in the following JSON format, with no additional text:
             }
         ],
     )
-    
+    ############## Processing of AI response
     import json
-    raw = message.content[0].text.strip()
+    raw = message.content[0].text.strip() # get text out of content[0] of message and get ride of the spaces at the beginning and the end
     
-    # JSON 펜스 제거 (모델이 ```json ... ``` 으로 감쌀 경우 대비)
+    # json fence elimination i.e. these-> ```
     if raw.startswith("```"):
-        raw = raw.split("```")[1]
-        if raw.startswith("json"):
-            raw = raw[4:]
+        raw = raw.split("```")[1] # get the texts in the middle only
+        if raw.startswith("json"): # and if that new 'raw' still starts with the text'json'
+            raw = raw[4:] # ignore the 'json' as well
     raw = raw.strip()
     
-    result = json.loads(raw)
+    result = json.loads(raw) # loads = abbreviation of load string
     result["file"] = Path(evidence_path).name
     return result
 
@@ -120,13 +123,10 @@ def scan_evidence_batch(
     evidence_paths: list[str],
 ) -> None:
     """
-    여러 증빙 파일을 일괄 스캔하고 결과를 콘솔에 출력
-    
-    Args:
-        signature_path: 기준 서명 이미지 경로
-        evidence_paths: 증빙 파일 경로 리스트
+    Scan all the evidence file, display the results in the console and track the files with exceptions 
+    (not found and errors) and leabes details in the final summary
     """
-    client = anthropic.Anthropic()  # ANTHROPIC_API_KEY 환경변수에서 자동 로드
+    client = anthropic.Anthropic()  # ANTHROPIC_API_KEY 
     
     print("=" * 60)
     print("SIGNATURE VERIFICATION REPORT")
@@ -138,8 +138,13 @@ def scan_evidence_batch(
     not_found_count = 0
     error_count = 0
     
+    # List of reports with issues
+    missing_files_report = []  
+    error_files_report = []    
+    
     for i, evidence_path in enumerate(evidence_paths, start=1):
-        print(f"\n[{i}/{len(evidence_paths)}] {Path(evidence_path).name}")
+        file_name = Path(evidence_path).name
+        print(f"\n[{i}/{len(evidence_paths)}] {file_name}")
         
         try:
             result = check_signature_in_evidence(client, signature_path, evidence_path)
@@ -153,29 +158,61 @@ def scan_evidence_batch(
                 found_count += 1
             else:
                 not_found_count += 1
+                # In addition, records the name and reasoning for the 'missing's
+                missing_files_report.append({
+                    "file": file_name,
+                    "reason": result["reasoning"]
+                })
             
             print(f"  Reasoning  : {result['reasoning']}")
         
         except Exception as e:
             print(f"  ⚠️  ERROR: {e}")
             error_count += 1
-    
-    # 요약
+            # Records the name and reasoning for the 'missing's
+            error_files_report.append({
+                "file": file_name,
+                "error": str(e)
+            })
+            
+    # ============================================================
+    # Final Summary area
+    # ============================================================
     print("\n" + "=" * 60)
-    print("SUMMARY")
+    print("FINAL SUMMARY REPORT")
+    print("=" * 60)
+    print(f"  Total Processed    : {len(evidence_paths)} file(s)")
     print(f"  Signature Found    : {found_count} file(s)")
     print(f"  Signature Missing  : {not_found_count} file(s)")
-    if error_count:
-        print(f"  Errors             : {error_count} file(s)")
+    print(f"  System Errors      : {error_count} file(s)")
+    print("-" * 60)
+    
+    # 1. Details of Missings
+    if missing_files_report:
+        print("\n [DETAILED LIST] MISSING SIGNATURES:")
+        for idx, item in enumerate(missing_files_report, start=1):
+            print(f"  {idx}. File: {item['file']}")
+            print(f"     Reason: {item['reason']}")
+            
+    # 2. Details of Errors
+    if error_files_report:
+        print("\n⚠️ [DETAILED LIST] SYSTEM ERRORS:")
+        for idx, item in enumerate(error_files_report, start=1):
+            print(f"  {idx}. File: {item['file']}")
+            print(f"     Error : {item['error']}")
+            
+    if not missing_files_report and not error_files_report:
+        print("\n All documents successfully verified with no errors.")
+        
     print("=" * 60)
 
 
-# ── 실행 예시 ──────────────────────────────────────────────
+# ── Execution demo ──────────────────────────────────────────────
 if __name__ == "__main__":
-    # 기준 서명 파일
+    # Standard signature by Mr. Sarmiento
     SIGNATURE = "signature_sarmiento.png"
     
-    # 증빙 파일 목록 (수동 지정 or glob으로 자동 수집)
+    # evidence files
     EVIDENCE_DIR = "./evidence"
     evidence_files = sorted(
         str(p) for p in Path(EVIDENCE_DIR).glob("*")
